@@ -403,9 +403,14 @@ function startMetro(projectDir, pkg, port, mode, log) {
     ? ['npm', ['run', 'start', '--', '--port', String(port)]]
     : [process.execPath, [path.join(projectDir, 'node_modules', 'expo', 'bin', 'cli'), 'start', '--port', String(port), ...(mode === 'dev-client' ? ['--dev-client'] : [])]]
   log(`starting Metro: ${cmd} ${args.join(' ')}`)
+  // No CI variable: in CI mode Expo turns off Metro's file watching, so the
+  // app would keep running the old code after every edit. stdin is not a TTY,
+  // which already keeps expo start from prompting.
+  const env = { ...process.env, EXPO_NO_TELEMETRY: '1', BROWSER: 'none' }
+  delete env.CI
   const proc = spawn(cmd, args, {
     cwd: projectDir,
-    env: { ...process.env, CI: '1', EXPO_NO_TELEMETRY: '1', BROWSER: 'none' },
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true, // own process group, so stop() also ends the children npm spawns
   })
