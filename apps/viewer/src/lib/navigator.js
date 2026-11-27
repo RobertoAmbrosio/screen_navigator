@@ -53,6 +53,8 @@ export async function api(path, body) {
 // Live connection to the server.
 export function useNavigator({ onMapUpdated, onScreenUpdated }) {
   const [state, setState] = useState({ status: isNavigator() ? 'connecting' : 'off', info: null, capture: null })
+  // agent work: { conversations: {routeId: conv}, jobs: {id: job}, running }
+  const [work, setWork] = useState({ conversations: {}, jobs: {}, running: null })
   const cbs = useRef({ onMapUpdated, onScreenUpdated })
   cbs.current = { onMapUpdated, onScreenUpdated }
 
@@ -74,6 +76,9 @@ export function useNavigator({ onMapUpdated, onScreenUpdated }) {
         }
         if (msg.type === 'hello') {
           setState({ status: 'connected', info: msg.info, capture: msg.info?.capture ?? null })
+          if (msg.info?.mode === 'live') {
+            fetch('/api/conversations').then((r) => (r.ok ? r.json() : null)).then((w) => w && setWork(w)).catch(() => {})
+          }
           // reconnected (server restarted or we slept): resync everything
           if (connectedBefore) cbs.current.onMapUpdated?.()
           connectedBefore = true
@@ -83,6 +88,21 @@ export function useNavigator({ onMapUpdated, onScreenUpdated }) {
           cbs.current.onScreenUpdated?.(msg.node)
         } else if (msg.type === 'capture:status') {
           setState((s) => ({ ...s, capture: msg.capture }))
+        } else if (msg.type === 'job:update') {
+          setWork((w) => {
+            const prev = w.jobs[msg.job.id]
+            const job = { ...msg.job, events: msg.job.events ?? prev?.events ?? [] }
+            const running = job.status === 'running' ? job.id : w.running === job.id ? null : w.running
+            return { ...w, running, jobs: { ...w.jobs, [job.id]: job } }
+          })
+        } else if (msg.type === 'job:event') {
+          setWork((w) => {
+            const job = w.jobs[msg.jobId]
+            if (!job) return w
+            return { ...w, jobs: { ...w.jobs, [job.id]: { ...job, events: [...(job.events ?? []), msg.event] } } }
+          })
+        } else if (msg.type === 'conversation:update') {
+          setWork((w) => ({ ...w, conversations: { ...w.conversations, [msg.routeId]: msg.conversation } }))
         }
       }
       ws.onclose = async () => {
@@ -108,5 +128,11 @@ export function useNavigator({ onMapUpdated, onScreenUpdated }) {
     }
   }, [])
 
-  return state
+  return { ...state, work }
+}
+
+export async function apiGet(path) {
+  const res = await fetch(path)
+  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
+  return res.headers.get('content-type')?.includes('json') ? res.json() : res.text()
 }

@@ -25,6 +25,8 @@ import { WebSocketServer } from 'ws'
 import { createBundleSource } from './map-source.mjs'
 import { buildMap, parseRoutes } from './live-map.mjs'
 import { createCapturer } from './capture.mjs'
+import { createJobs } from './jobs.mjs'
+import { detectAgents } from './agents.mjs'
 import { workspaceFor } from './workspace.mjs'
 import { VIEWER_DIST } from './paths.mjs'
 
@@ -80,7 +82,17 @@ export async function startServer({
     }
     if (graph && !graph.routes?.length) parseError = 'No screens found. Is this an expo-router or react-navigation app?'
     const capturer = graph && createCapturer({ projectDir, ws, getGraph: () => graph, emit: broadcast, log })
-    live = { ws, graph: () => graph, parseError, capturer }
+    // After an agent edits (or a revert), Metro has hot-reloaded the app:
+    // re-capture the screen the prompt was about so the map shows the result.
+    const jobs = graph && createJobs({
+      projectDir,
+      ws,
+      getGraph: () => graph,
+      emit: broadcast,
+      log,
+      onJobFinished: (job) => setTimeout(() => capturer.start({ only: [job.routeId] }), 1500),
+    })
+    live = { ws, graph: () => graph, parseError, capturer, jobs, agents: detectAgents() }
   }
 
   const info = () => ({
@@ -89,6 +101,8 @@ export async function startServer({
     mode,
     map: bundle?.status() ?? null,
     capture: live?.capturer?.status() ?? null,
+    agents: live?.agents ?? [],
+    git: live?.jobs?.git ?? null,
   })
 
   // --- auth ----------------------------------------------------------------
@@ -180,6 +194,31 @@ export async function startServer({
       live.capturer?.stop()
       return json(res, 202, { stopping: true })
     }
+
+    // prompting from a screen
+    if (!live.jobs) return send(res, 422, live.parseError ?? 'Not available')
+    try {
+      if (route === 'GET /api/conversations') return json(res, 200, live.jobs.state())
+      if (route === 'GET /api/ide-session') return json(res, 200, { session: live.jobs.ideSession() })
+      if (route === 'POST /api/jobs') {
+        const b = (await readBody(req)) ?? {}
+        return json(res, 202, live.jobs.submit({ routeId: String(b.routeId ?? ''), prompt: String(b.prompt ?? ''), agent: String(b.agent ?? ''), start: String(b.start ?? 'continue') }))
+      }
+      const m = url.pathname.match(/^\/api\/jobs\/([0-9a-f]+)\/(cancel|diff|revert)$/)
+      if (m && req.method === 'POST' && m[2] === 'cancel') return json(res, 202, live.jobs.cancel(m[1]))
+      if (m && req.method === 'GET' && m[2] === 'diff') return send(res, 200, live.jobs.diff(m[1]))
+      if (m && req.method === 'POST' && m[2] === 'revert') {
+        const b = (await readBody(req)) ?? {}
+        return json(res, 200, live.jobs.undo(m[1], { force: b.force === true }))
+      }
+      if (route === 'POST /api/conversations/reset') {
+        const b = (await readBody(req)) ?? {}
+        return json(res, 200, { conversation: live.jobs.resetConversation(String(b.routeId ?? '')) })
+      }
+    } catch (e) {
+      if (e.status) return send(res, e.status, e.message)
+      throw e
+    }
     return send(res, 404, 'Not found')
   }
 
@@ -228,6 +267,7 @@ export async function startServer({
     workspace: live?.ws.dir ?? null,
     async close() {
       bundle?.close()
+      await live?.jobs?.close()
       await live?.capturer?.close()
       for (const ws of clients) ws.terminate()
       wss.close()

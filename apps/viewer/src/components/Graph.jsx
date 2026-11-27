@@ -33,7 +33,7 @@ function statusBadge(node) {
 
 const HIDDEN_STEPS = ['wait', 'screenshot']
 
-export default function Graph({ bundle, mode, setMode, hasChanges, overlaid, platforms, platform, setPlatform, onOpenBuffer, onCloseChanges }) {
+export default function Graph({ bundle, mode, setMode, hasChanges, overlaid, platforms, platform, setPlatform, onOpenBuffer, onCloseChanges, renderSelected }) {
   const { manifest, map, images, diff } = bundle
   const diffMode = mode === 'changes' && !!diff
   const [positions, setPositions] = useState(null)
@@ -388,6 +388,8 @@ export default function Graph({ bundle, mode, setMode, hasChanges, overlaid, pla
 
   useEffect(() => {
     const onKey = (e) => {
+      // keys typed into a text field (the navigator's prompt box) aren't map shortcuts
+      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, [contenteditable="true"]')) return
       if (e.key === 'Escape') {
         setSelectedEdge(null); setSelectedNode(null); setSelectedFlow(null); setNeighboursMode(false)
         return
@@ -554,6 +556,10 @@ export default function Graph({ bundle, mode, setMode, hasChanges, overlaid, pla
           states={(diff.states ?? []).filter((s) => s.node === selectedDiffNode.id && ['A', 'M', 'D'].includes(s.status))}
         />
       )}
+
+      {/* navigator: the edit panel for the selected screen */}
+      {renderSelected && selectedNode && routeById[selectedNode] && !selectedEdge &&
+        renderSelected(routeById[selectedNode], () => { setSelectedNode(null); setSelectedFlow(null) })}
 
       {selectedEdge && !flow && (
         <TransitionCard

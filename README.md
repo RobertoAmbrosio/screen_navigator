@@ -1,8 +1,8 @@
 # Screens Navigator
 
 Every screen of your Expo / React Native app as a map in the browser, captured
-live from the iOS simulator, and (coming in phase 2) a text box on each screen that sends your request to your
-local coding agent. Built on [screenmap](https://github.com/aleqsio/screenmap)
+live from the iOS simulator, and a prompt box on each screen that sends your request to your
+local coding agent (Claude Code or Codex). Built on [screenmap](https://github.com/aleqsio/screenmap)
 (MIT), vendored unmodified in `vendor/screenmap`.
 
 See [docs/PLAN.md](docs/PLAN.md) for the roadmap.
@@ -12,6 +12,34 @@ See [docs/PLAN.md](docs/PLAN.md) for the roadmap.
 - Phase 1 done: CLI → local server → map in the browser.
 - One-command capture done: run the CLI in an Expo app repo and the screens
   are captured on the iOS simulator and appear on the map as they land.
+- Phase 2 done: prompt a screen, the agent edits the repo, see progress,
+  diff, revert; the screen is re-captured afterwards.
+
+## Editing a screen
+
+Click a screen on the map. The panel on the right is that screen's
+conversation with your coding agent:
+
+- **Agent:** Claude Code or Codex, whichever are installed (your own login,
+  settings and CLAUDE.md / AGENTS.md apply).
+- **Sessions:** one per screen. The first prompt starts it, follow-ups resume
+  it, "new" starts over. For a new conversation you can pick **From my IDE
+  session** (Claude Code only): it forks your latest Claude Code session in
+  this repo, so the agent knows what you discussed there, while your session
+  stays untouched.
+- **Context sent with the prompt:** the screen's route, its source file, and
+  the path to its current screenshot (Codex also gets it attached as an image).
+- **Permissions:** Claude runs with `--permission-mode acceptEdits` (file edits;
+  other tools only if your settings already allow them). Codex runs in its
+  `workspace-write` sandbox.
+- **One agent at a time per repo;** prompts on other screens wait in a queue.
+- **Diff and Revert:** the working tree is snapshotted before and after each
+  run (as git tree objects; your index, branch, stash and history are not
+  touched). Revert restores the files of the latest run, and refuses if you
+  edited them since, unless you confirm.
+- **Terminal icon:** copies `claude --resume <id>` / `codex resume <id>` so you
+  can continue the same conversation in your IDE.
+- When a run changes files, the screen is re-captured on the simulator.
 
 ## Setup (this repo)
 

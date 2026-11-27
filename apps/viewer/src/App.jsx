@@ -3,6 +3,7 @@ import { useBundles } from './lib/useBundles'
 import Landing from './components/Landing'
 import Graph from './components/Graph'
 import NavigatorStatus from './components/NavigatorStatus'
+import EditPanel from './components/EditPanel'
 import { useNavigator, isNavigator } from './lib/navigator'
 
 export default function App() {
@@ -10,13 +11,20 @@ export default function App() {
   const nav = useNavigator({ onMapUpdated: b.reloadMap, onScreenUpdated: b.applyScreen })
   return (
     <>
-      <Screens b={b} />
+      <Screens
+        b={b}
+        renderSelected={
+          nav.info?.mode === 'live' && nav.status === 'connected'
+            ? (node, close) => <EditPanel key={node.id} node={node} info={nav.info} work={nav.work} onClose={close} />
+            : null
+        }
+      />
       <NavigatorStatus status={nav.status} info={nav.info} capture={nav.capture} />
     </>
   )
 }
 
-function Screens({ b }) {
+function Screens({ b, renderSelected }) {
   if (!b.bundle && isNavigator()) {
     // Opened by the local server: no drop zone, just what is happening.
     return (
@@ -47,6 +55,7 @@ function Screens({ b }) {
         setPlatform={b.setPlatform}
         onOpenBuffer={b.open}
         onCloseChanges={b.closeChanges}
+        renderSelected={renderSelected}
       />
     </ReactFlowProvider>
   )
