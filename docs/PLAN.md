@@ -46,8 +46,9 @@ first, with production use later.
 ```
 vendor/screenmap/     upstream screenmap as a git subtree, kept unmodified
 apps/viewer/          fork of vendor/screenmap/apps/visualiser
-packages/server/      local server (TypeScript)
-packages/cli/         `screens-navigator` entry point: starts the server, opens the browser
+packages/navigator/   the `screens-navigator` npm package: CLI (bin/) + local server (src/),
+                      plain ESM JavaScript like screenmap, so it imports screenmap's
+                      modules directly with no build step
 docs/
 ```
 

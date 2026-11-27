@@ -1,0 +1,16 @@
+{
+  "name": "screens-navigator",
+  "version": "0.1.0",
+  "description": "See every screen of your Expo / React Native app as a map and edit screens through your local coding agent.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "screens-navigator": "bin/screens-navigator.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
