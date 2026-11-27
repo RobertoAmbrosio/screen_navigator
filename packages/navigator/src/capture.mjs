@@ -33,6 +33,9 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
   let state = { state: 'idle', message: null, done: 0, total: 0, current: null, device: null }
   let running = null
   let stopRequested = false
+  // Screens to re-capture as soon as possible (an agent just edited them).
+  // They jump ahead of a running full capture instead of being dropped.
+  const urgent = []
   let session = null // { udid, deviceName, appId, mode, port, scheme }
   let ownedMetro = null // Metro we started (stopped again on close), tracked from the moment it spawns
 
@@ -181,8 +184,11 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
       if (only) routes = routes.filter((r) => only.includes(r.id))
       setState({ state: 'capturing', total: routes.length, done: 0, message: null })
 
-      for (const route of routes) {
-        if (stopRequested) break
+      const pending = [...routes]
+      while (!stopRequested) {
+        const jump = urgent.length ? graph.routes.find((r) => r.id === urgent.shift()) : null
+        const route = jump ?? pending.shift()
+        if (!route) break
         setState({ current: route.id })
         const url = deepLink(route, config)
         if (!url) {
@@ -197,7 +203,7 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
             record(route, { status: 'error', note: `Capture failed: ${firstLine(e)}`, url })
           }
         }
-        setState({ done: state.done + 1 })
+        if (!jump) setState({ done: state.done + 1 })
       }
       setState({ state: stopRequested ? 'stopped' : 'done', current: null, message: null })
     } catch (e) {
@@ -210,8 +216,17 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
     status: () => state,
     start(opts) {
       if (running) return false
-      running = captureAll(opts).finally(() => { running = null })
+      running = captureAll(opts).finally(() => {
+        running = null
+        // requests that arrived while the run was wrapping up
+        if (urgent.length && !stopRequested) this.start({ only: urgent.splice(0) })
+      })
       return true
+    },
+    // Re-capture these screens next: now if idle, else ahead of the running capture.
+    request(ids) {
+      for (const id of ids) if (!urgent.includes(id)) urgent.push(id)
+      if (!running) this.start({ only: urgent.splice(0) })
     },
     stop() {
       stopRequested = true

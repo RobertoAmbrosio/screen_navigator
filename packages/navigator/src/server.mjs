@@ -90,8 +90,19 @@ export async function startServer({
       getGraph: () => graph,
       emit: broadcast,
       log,
-      onJobFinished: (job) => setTimeout(() => capturer.start({ only: [job.routeId] }), 1500),
+      // Metro hot-reloads each saved file into the simulator; give it a moment,
+      // then re-capture. Debounced so a burst of edits gives one capture.
+      onFileEdited: (job) => recaptureSoon(job.routeId, 2500),
+      onJobFinished: (job) => recaptureSoon(job.routeId, 2000),
     })
+    const timers = new Map()
+    function recaptureSoon(routeId, ms) {
+      clearTimeout(timers.get(routeId))
+      timers.set(routeId, setTimeout(() => {
+        timers.delete(routeId)
+        capturer.request([routeId])
+      }, ms))
+    }
     live = { ws, graph: () => graph, parseError, capturer, jobs, agents: detectAgents() }
   }
 

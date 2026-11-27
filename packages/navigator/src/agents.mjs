@@ -117,7 +117,16 @@ export function runAgent({ agent, cwd, prompt, image, resumeId, forkFromId, onEv
   }
 }
 
-const rel = (cwd, p) => (p && path.isAbsolute(p) ? path.relative(cwd, p) : p)
+// Repo-relative path. Both sides go through realpath: on macOS /var is a
+// symlink to /private/var, and agents report whichever form they saw.
+const real = (p) => {
+  try { return fs.realpathSync(p) } catch { return p }
+}
+const rel = (cwd, p) => {
+  if (!p || !path.isAbsolute(p)) return p
+  const r = path.relative(real(cwd), real(p))
+  return r.startsWith('..') ? path.relative(cwd, p) : r
+}
 
 function parseClaude(msg, _state, cwd) {
   const events = []

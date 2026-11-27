@@ -15,7 +15,7 @@ export default function App() {
         b={b}
         renderSelected={
           nav.info?.mode === 'live' && nav.status === 'connected'
-            ? (node, close) => <EditPanel key={node.id} node={node} info={nav.info} work={nav.work} onClose={close} />
+            ? (node, close) => <EditPanel key={node.id} node={node} info={nav.info} work={nav.work} capture={nav.capture} onClose={close} />
             : null
         }
       />

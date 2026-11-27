@@ -65,7 +65,7 @@ describe('snapshots', () => {
 })
 
 describe('jobs (fake agent)', () => {
-  let repo, jobs, events, finished
+  let repo, jobs, events, finished, edited
   before(() => {
     AGENTS.fake = {
       id: 'fake',
@@ -80,7 +80,8 @@ describe('jobs (fake agent)', () => {
     const graph = { routes: [{ id: 'index', urlPath: '/', slug: 'index', file: 'app/index.tsx' }] }
     events = []
     finished = []
-    jobs = createJobs({ projectDir: repo, ws, getGraph: () => graph, emit: (e) => events.push(e), onJobFinished: (j) => finished.push(j.id) })
+    edited = []
+    jobs = createJobs({ projectDir: repo, ws, getGraph: () => graph, emit: (e) => events.push(e), onJobFinished: (j) => finished.push(j.id), onFileEdited: (j, p) => edited.push([j.routeId, p]) })
   })
   after(() => delete AGENTS.fake)
 
@@ -102,6 +103,7 @@ describe('jobs (fake agent)', () => {
     assert.match(fs.readFileSync(path.join(repo, 'app', 'index.tsx'), 'utf8'), /CHANGE: make it blue/)
     assert.match(jobs.diff(job.id), /\+\/\/ CHANGE: make it blue/)
     assert.deepEqual(finished, [job.id], 'screen re-capture requested')
+    assert.deepEqual(edited, [['index', 'app/index.tsx']], 're-capture requested while the agent edits')
     assert.equal(jobs.state().conversations.index.sessionId, 'fake-session-1')
     assert.ok(events.some((e) => e.type === 'job:event' && e.event.kind === 'tool'))
   })

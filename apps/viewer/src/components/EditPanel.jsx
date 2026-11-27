@@ -10,7 +10,7 @@ const AGENT_KEY = 'sn.agent'
 
 // Right-hand panel for the selected screen: its conversation with the coding
 // agent, live progress of the running job, diffs and undo, and the prompt box.
-export default function EditPanel({ node, info, work, onClose }) {
+export default function EditPanel({ node, info, work, capture, onClose }) {
   const agents = (info?.agents ?? []).filter((a) => a.available)
   const conv = work.conversations[node.id]
   const [agent, setAgent] = useState(() => pickAgent(agents, conv))
@@ -98,6 +98,7 @@ export default function EditPanel({ node, info, work, onClose }) {
       </header>
 
       <ScrollArea className="min-h-0 flex-1">
+        <Preview node={node} updating={capture?.current === node.id || (!!active && active.status === 'running')} capturing={capture?.current === node.id} />
         <div className="flex flex-col gap-2.5 px-4 py-3 text-[12.5px]">
           {!conv?.messages?.length && (
             <p className="text-muted-foreground">
@@ -184,6 +185,38 @@ export default function EditPanel({ node, info, work, onClose }) {
 
       {diff && <DiffSheet diff={diff} onClose={() => setDiff(null)} />}
     </aside>
+  )
+}
+
+// The screen as it is now on the simulator. Re-captured while the agent edits
+// (Metro hot-reloads every saved file) and again when it finishes.
+function Preview({ node, updating, capturing }) {
+  const shot = node.capture?.screenshot
+  const at = node.capture?.v ? new Date(node.capture.v) : null
+  return (
+    <div className="flex flex-col items-center gap-1.5 border-b border-border bg-muted/40 px-4 py-3">
+      <div className="relative">
+        {shot ? (
+          <img
+            key={node.capture.v}
+            src={`/api/${shot}?v=${node.capture.v ?? 0}`}
+            alt={`Current screenshot of ${node.urlPath ?? node.id}`}
+            className="h-[260px] w-auto rounded-[14px] border border-border shadow-sm animate-in fade-in-0 duration-300"
+          />
+        ) : (
+          <div className="grid h-[260px] w-[120px] place-items-center rounded-[14px] border border-dashed border-border text-center text-[11px] text-muted-foreground">
+            Not captured yet
+          </div>
+        )}
+        {updating && (
+          <span className="absolute left-1/2 top-2 inline-flex -translate-x-1/2 items-center gap-1 whitespace-nowrap rounded-full bg-foreground px-2 py-0.5 text-[10.5px] text-background">
+            <Loader2 className="size-3 animate-spin" aria-hidden="true" />
+            {capturing ? 'Capturing…' : 'Updating as the agent edits'}
+          </span>
+        )}
+      </div>
+      {at && <p className="text-[10.5px] text-muted-foreground">Captured {at.toLocaleTimeString()}</p>}
+    </div>
   )
 }
 

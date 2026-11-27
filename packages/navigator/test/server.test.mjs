@@ -95,7 +95,7 @@ describe('live mode (default)', () => {
     await assert.rejects(openWs(wsUrl, { origin: base }))
     await assert.rejects(openWs(wsUrl, { origin: 'http://evil.example', headers: { cookie } }))
     const ws = await openWs(wsUrl, { origin: base, headers: { cookie } })
-    const hello = await new Promise((r) => ws.once('message', (d) => r(JSON.parse(d))))
+    const hello = await ws.firstMessage
     assert.equal(hello.type, 'hello')
     assert.equal(hello.info.capture.state, 'idle')
     ws.close()
@@ -133,6 +133,8 @@ test('linkPath fills route params from config', () => {
 function openWs(url, opts) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url, opts)
+    // listen before 'open': the server's hello can arrive in the same tick
+    ws.firstMessage = new Promise((r) => ws.once('message', (d) => r(JSON.parse(d))))
     ws.once('open', () => resolve(ws))
     ws.once('error', reject)
     ws.once('unexpected-response', (_req, res) => reject(new Error(`HTTP ${res.statusCode}`)))

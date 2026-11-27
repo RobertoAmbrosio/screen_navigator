@@ -13,7 +13,7 @@ import { readJson, writeJson } from './workspace.mjs'
 
 const MAX_EVENTS = 300
 
-export function createJobs({ projectDir, ws, getGraph, emit, onJobFinished = () => {}, log = () => {} }) {
+export function createJobs({ projectDir, ws, getGraph, emit, onJobFinished = () => {}, onFileEdited = () => {}, log = () => {} }) {
   const file = path.join(ws.dir, 'conversations.json')
   const db = readJson(file, { conversations: {}, jobs: {} })
   // Jobs that were running when the server stopped did not finish.
@@ -127,6 +127,7 @@ export function createJobs({ projectDir, ws, getGraph, emit, onJobFinished = () 
             conv.sessionId = e.id
             job.sessionId = e.id
           }
+          if (e.kind === 'file') onFileEdited(job, e.path)
           job.events.push({ ...e, at: now() })
           if (job.events.length > MAX_EVENTS) job.events.splice(0, job.events.length - MAX_EVENTS)
           emit({ type: 'job:event', jobId: job.id, event: e })
