@@ -114,8 +114,13 @@ export default function EditPanel({ node, info, work, onClose }) {
       </ScrollArea>
 
       <footer className="flex flex-col gap-2 border-t border-border px-3 py-3">
-        {!agents.length ? (
-          <p className="text-[12px] text-removed">No coding agent found. Install Claude Code (`claude`) or Codex (`codex`) and restart the navigator.</p>
+        {!info?.agents ? (
+          // a server started before agent support existed: it serves the new page but not the API
+          <p className="text-[12px] text-removed">This navigator was started with an older version. Stop it with Ctrl+C in its terminal and run it again.</p>
+        ) : !agents.length ? (
+          <p className="text-[12px] text-removed">
+            Neither `claude` nor `codex` was found on the PATH of the terminal that started the navigator. Install one (or fix PATH) and restart it.
+          </p>
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
