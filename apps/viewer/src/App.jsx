@@ -3,20 +3,33 @@ import { useBundles } from './lib/useBundles'
 import Landing from './components/Landing'
 import Graph from './components/Graph'
 import NavigatorStatus from './components/NavigatorStatus'
-import { useNavigator, NAVIGATOR_MAP_URL } from './lib/navigator'
+import { useNavigator, isNavigator } from './lib/navigator'
 
 export default function App() {
   const b = useBundles()
-  const nav = useNavigator({ onMapUpdated: () => b.reloadMap(NAVIGATOR_MAP_URL) })
+  const nav = useNavigator({ onMapUpdated: b.reloadMap, onScreenUpdated: b.applyScreen })
   return (
     <>
       <Screens b={b} />
-      <NavigatorStatus status={nav.status} info={nav.info} />
+      <NavigatorStatus status={nav.status} info={nav.info} capture={nav.capture} />
     </>
   )
 }
 
 function Screens({ b }) {
+  if (!b.bundle && isNavigator()) {
+    // Opened by the local server: no drop zone, just what is happening.
+    return (
+      <main className="grid h-dvh place-items-center p-4">
+        <div className="panel max-w-[420px] px-5 py-4 text-[13px]">
+          <p className="font-medium">Screens Navigator</p>
+          <p className={b.error ? 'mt-1 whitespace-pre-wrap text-removed' : 'mt-1 text-muted-foreground'}>
+            {b.error ?? 'Reading the app’s screens…'}
+          </p>
+        </div>
+      </main>
+    )
+  }
   if (!b.bundle) {
     return <Landing onOpenBuffer={b.open} onLoadDemo={b.loadDemo} demoAvailable={b.demoAvailable} busy={b.busy} error={b.error} />
   }

@@ -1,4 +1,4 @@
-import { test, before, after } from 'node:test'
+import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import http from 'node:http'
@@ -6,82 +6,128 @@ import os from 'node:os'
 import path from 'node:path'
 import WebSocket from 'ws'
 import { startServer } from '../src/server.mjs'
-import { parseRoutes } from '../src/map-source.mjs'
+import { linkPath } from '../src/capture.mjs'
 import { SCREENMAP_DIR } from '../src/paths.mjs'
 
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sn-test-'))
+after(() => fs.rmSync(tmp, { recursive: true, force: true }))
+
 // A throwaway copy of screenmap's expo-router fixture app.
-const app = fs.mkdtempSync(path.join(os.tmpdir(), 'sn-app-'))
+const app = path.join(tmp, 'demo-app')
 fs.cpSync(path.join(SCREENMAP_DIR, 'fixtures', 'demo-app'), app, { recursive: true })
 
-let server
-let base
-let cookie
-
-before(async () => {
-  server = await startServer({ projectDir: app, port: 0 })
-  base = `http://127.0.0.1:${server.port}`
-})
-after(async () => {
-  await server.close()
-  fs.rmSync(app, { recursive: true, force: true })
-})
-
-test('rejects foreign Host headers (DNS rebinding)', async () => {
-  // fetch() won't send a custom Host header, so use http.request.
-  const status = await new Promise((resolve, reject) => {
-    http
-      .get({ host: '127.0.0.1', port: server.port, path: '/api/info', headers: { Host: `evil.example:${server.port}` } }, (res) => {
-        res.resume()
-        resolve(res.statusCode)
-      })
-      .on('error', reject)
-  })
-  assert.equal(status, 403)
-})
-
-test('API needs the token', async () => {
-  assert.equal((await fetch(`${base}/api/info`)).status, 401)
-  assert.equal((await fetch(`${base}/?token=wrong`, { redirect: 'manual' })).status, 403)
-})
-
-test('token link sets a cookie and redirects to the map', async () => {
+async function login(server) {
   const res = await fetch(server.url, { redirect: 'manual' })
-  assert.equal(res.status, 302)
-  assert.equal(res.headers.get('location'), '/?map=/api/map.scrmap')
-  const setCookie = res.headers.get('set-cookie')
-  assert.match(setCookie, /HttpOnly/)
-  cookie = setCookie.split(';')[0]
-  const info = await (await fetch(`${base}/api/info`, { headers: { cookie } })).json()
-  assert.equal(info.projectDir, app)
-  assert.equal(info.map.available, false)
+  return { res, cookie: res.headers.get('set-cookie')?.split(';')[0] }
+}
+
+describe('live mode (default)', () => {
+  let server, base, cookie
+  before(async () => {
+    server = await startServer({ projectDir: app, port: 0, autoCapture: false, cacheDir: path.join(tmp, 'cache') })
+    base = `http://127.0.0.1:${server.port}`
+  })
+  after(() => server.close())
+
+  test('parses routes at startup, outside the repo', () => {
+    assert.equal(server.parseError, null)
+    assert.equal(server.routeCount, 7)
+    assert.ok(server.workspace.startsWith(path.join(tmp, 'cache')))
+    assert.ok(!fs.existsSync(path.join(app, '.screenmap')), 'nothing written into the app repo')
+  })
+
+  test('rejects foreign Host headers (DNS rebinding)', async () => {
+    // fetch() won't send a custom Host header, so use http.request.
+    const status = await new Promise((resolve, reject) => {
+      http
+        .get({ host: '127.0.0.1', port: server.port, path: '/api/info', headers: { Host: `evil.example:${server.port}` } }, (res) => {
+          res.resume()
+          resolve(res.statusCode)
+        })
+        .on('error', reject)
+    })
+    assert.equal(status, 403)
+  })
+
+  test('API needs the token', async () => {
+    assert.equal((await fetch(`${base}/api/info`)).status, 401)
+    assert.equal((await fetch(`${base}/?token=wrong`, { redirect: 'manual' })).status, 403)
+  })
+
+  test('token link sets an HttpOnly cookie and redirects to the live map', async () => {
+    const r = await login(server)
+    assert.equal(r.res.status, 302)
+    assert.equal(r.res.headers.get('location'), '/?live=1')
+    assert.match(r.res.headers.get('set-cookie'), /HttpOnly/)
+    cookie = r.cookie
+    const info = await (await fetch(`${base}/api/info`, { headers: { cookie } })).json()
+    assert.equal(info.mode, 'live')
+    assert.equal(info.capture.state, 'idle')
+  })
+
+  test('serves the map as JSON with every route, no screenshots yet', async () => {
+    const { manifest, map } = await (await fetch(`${base}/api/map`, { headers: { cookie } })).json()
+    assert.equal(manifest.app.scheme, 'demoapp')
+    assert.equal(map.nodes.length, 7)
+    assert.ok(map.nodes.every((n) => n.capture.screenshot === null && n.capture.status === 'missing'))
+    assert.ok(map.nodes.find((n) => n.urlPath === '/'))
+  })
+
+  test('screens endpoint only serves PNGs from the workspace', async () => {
+    assert.equal((await fetch(`${base}/api/screens/..%2F..%2Fetc%2Fpasswd`, { headers: { cookie } })).status, 404)
+    fs.writeFileSync(path.join(server.workspace, 'screens', 'index.png'), Buffer.from('fakepng'))
+    const res = await fetch(`${base}/api/screens/index.png?v=1`, { headers: { cookie } })
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('content-type'), 'image/png')
+    const { map } = await (await fetch(`${base}/api/map`, { headers: { cookie } })).json()
+    assert.equal(map.nodes.find((n) => n.slug === 'index').capture.screenshot, 'screens/index.png')
+  })
+
+  test('state-changing requests need the X-Navigator header', async () => {
+    const res = await fetch(`${base}/api/capture/stop`, { method: 'POST', headers: { cookie } })
+    assert.equal(res.status, 403)
+    const ok = await fetch(`${base}/api/capture/stop`, { method: 'POST', headers: { cookie, 'X-Navigator': '1' } })
+    assert.equal(ok.status, 202)
+  })
+
+  test('websocket: rejected without token or with a foreign origin; hello with capture state', async () => {
+    const wsUrl = `ws://127.0.0.1:${server.port}/api/events`
+    await assert.rejects(openWs(wsUrl, { origin: base }))
+    await assert.rejects(openWs(wsUrl, { origin: 'http://evil.example', headers: { cookie } }))
+    const ws = await openWs(wsUrl, { origin: base, headers: { cookie } })
+    const hello = await new Promise((r) => ws.once('message', (d) => r(JSON.parse(d))))
+    assert.equal(hello.type, 'hello')
+    assert.equal(hello.info.capture.state, 'idle')
+    ws.close()
+  })
 })
 
-test('missing map explains what to run', async () => {
-  const res = await fetch(`${base}/api/map.scrmap`, { headers: { cookie } })
-  assert.equal(res.status, 404)
-  assert.match(await res.text(), /\/screenmap/)
+describe('bundle mode (--map)', () => {
+  let server
+  before(async () => {
+    server = await startServer({
+      projectDir: app,
+      mapFile: path.resolve(SCREENMAP_DIR, 'apps', 'visualiser', 'public', 'demo.scrmap'),
+      port: 0,
+    })
+  })
+  after(() => server.close())
+
+  test('redirects to the bundle and serves it', async () => {
+    const { res, cookie } = await login(server)
+    assert.equal(res.headers.get('location'), '/?map=/api/map.scrmap')
+    const map = await fetch(`http://127.0.0.1:${server.port}/api/map.scrmap`, { headers: { cookie } })
+    assert.equal(map.status, 200)
+    assert.equal(Buffer.from(await map.arrayBuffer()).subarray(0, 2).toString(), 'PK')
+  })
 })
 
-test('websocket: rejected without token or with a foreign origin', async () => {
-  const wsUrl = `ws://127.0.0.1:${server.port}/api/events`
-  await assert.rejects(openWs(wsUrl, { origin: base }))
-  await assert.rejects(openWs(wsUrl, { origin: 'http://evil.example', headers: { cookie } }))
-})
-
-test('packs .screenmap/out and pushes map:updated when it changes', async () => {
-  const ws = await openWs(`ws://127.0.0.1:${server.port}/api/events`, { origin: base, headers: { cookie } })
-  const messages = []
-  ws.on('message', (d) => messages.push(JSON.parse(d)))
-
-  await parseRoutes(app) // writes .screenmap/out/graph.json
-  await waitFor(() => messages.some((m) => m.type === 'map:updated'))
-
-  const res = await fetch(`${base}/api/map.scrmap`, { headers: { cookie } })
-  assert.equal(res.status, 200)
-  const buf = Buffer.from(await res.arrayBuffer())
-  assert.equal(buf.subarray(0, 2).toString(), 'PK') // a zip
-  assert.ok(fs.existsSync(path.join(app, '.screenmap', 'navigator', 'map.scrmap')))
-  ws.close()
+test('linkPath fills route params from config', () => {
+  assert.equal(linkPath({ id: 'about', urlPath: '/about' }, {}), 'about')
+  assert.equal(linkPath({ id: 'index', urlPath: '/' }, {}), '')
+  assert.equal(linkPath({ id: 'user/[id]', urlPath: '/user/[id]', params: ['id'] }, { id: 'v60' }), 'user/v60')
+  assert.equal(linkPath({ id: 'user/[id]', urlPath: '/user/[id]', params: ['id'] }, { 'user/[id].id': 'me' }), 'user/me')
+  assert.equal(linkPath({ id: 'x', urlPath: null }, {}), null)
 })
 
 function openWs(url, opts) {
@@ -91,13 +137,4 @@ function openWs(url, opts) {
     ws.once('error', reject)
     ws.once('unexpected-response', (_req, res) => reject(new Error(`HTTP ${res.statusCode}`)))
   })
-}
-
-async function waitFor(fn, ms = 5000) {
-  const end = Date.now() + ms
-  while (Date.now() < end) {
-    if (fn()) return
-    await new Promise((r) => setTimeout(r, 50))
-  }
-  throw new Error('timed out')
 }

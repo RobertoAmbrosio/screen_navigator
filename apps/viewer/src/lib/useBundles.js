@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { loadBundle, mergeBundles, sameApp, platformsOf, withPlatform } from './loadBundle'
+import { loadLive, navigatorMode, patchNode, NAVIGATOR_MAP_URL } from './navigator'
 
 // A viewer session holds up to two bundles: the Map (a plain .scrmap) and the
 // Changes overlay (a .diff.scrmap). When both describe the same app, Changes
@@ -66,10 +67,23 @@ export function useBundles() {
     [place]
   )
 
-  // Navigator mode: the map on disk changed, fetch it again and swap it in.
-  const reloadMap = useCallback(async (url) => {
+  // Navigator live mode: one screen was (re)captured. Patch it in place, no
+  // remount, so the camera and selection stay where they are.
+  const applyScreen = useCallback((node) => {
+    setPlain((cur) => patchNode(cur, node))
+  }, [])
+
+  // Navigator mode: the whole map changed (or we reconnected); fetch it again
+  // and swap it in.
+  const reloadMap = useCallback(async () => {
+    const live = navigatorMode() === 'live'
     try {
-      const b = await fetchBundle(url)
+      const b = live ? await loadLive() : await fetchBundle(NAVIGATOR_MAP_URL)
+      if (live) {
+        setPlain(b) // same layout input → same positions; no remount needed
+        setError(null)
+        return
+      }
       if (b.diff) return
       setPlain((cur) => {
         if (cur && cur !== b) setTimeout(() => revokeImages(cur), 0)
@@ -135,6 +149,19 @@ export function useBundles() {
         const size = parseInt(head.headers.get('content-length') ?? '0', 10)
         setDemoAvailable(head.ok && !type.includes('text/html') && (size > 10000 || /zip|octet-stream/.test(type)))
       } catch {}
+
+      if (navigatorMode() === 'live') {
+        setBusy(true)
+        try {
+          const b = await loadLive()
+          setPlain((cur) => cur ?? b)
+        } catch (e) {
+          setError(String(e.message ?? e))
+        } finally {
+          setBusy(false)
+        }
+        return
+      }
 
       if (!wantMap && !wantChanges) return // bare page: the drop screen
 
@@ -212,6 +239,6 @@ export function useBundles() {
     plain, changes, bundle, mode, setMode,
     hasChanges: !!changes, overlaid,
     platforms, platform: activePlatform, setPlatform,
-    open, reloadMap, closeChanges, loadDemo, busy, error, demoAvailable, gen,
+    open, reloadMap, applyScreen, closeChanges, loadDemo, busy, error, demoAvailable, gen,
   }
 }

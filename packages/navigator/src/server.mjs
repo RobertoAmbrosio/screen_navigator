@@ -1,12 +1,20 @@
-// The local server: serves the viewer, the map, and a WebSocket of events.
+// The local server: serves the viewer, the app's screen map, screenshots, and
+// a WebSocket of events.
 //
-// It will run a coding agent against the user's repo (phase 2), so it is
-// locked down from the start:
+// Two modes:
+//   live   (default) parse the app's routes, capture screens on the simulator,
+//          push each screenshot to the page as it lands.
+//   bundle (--map)   serve an existing .scrmap file.
+//
+// It drives the simulator now and will run a coding agent later, so it is
+// locked down:
 //   - listens on 127.0.0.1 only;
 //   - rejects any Host header other than 127.0.0.1/localhost on our port
 //     (blocks DNS-rebinding pages from talking to us);
 //   - every /api request and the WebSocket need a per-run random token, handed
 //     over once in the URL the CLI opens and kept in an HttpOnly cookie;
+//   - state-changing requests also need an `X-Navigator: 1` header (forces a
+//     CORS preflight no other site can pass);
 //   - the WebSocket also checks Origin.
 
 import fs from 'node:fs'
@@ -14,7 +22,10 @@ import http from 'node:http'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { WebSocketServer } from 'ws'
-import { createMapSource } from './map-source.mjs'
+import { createBundleSource } from './map-source.mjs'
+import { buildMap, parseRoutes } from './live-map.mjs'
+import { createCapturer } from './capture.mjs'
+import { workspaceFor } from './workspace.mjs'
 import { VIEWER_DIST } from './paths.mjs'
 
 const MIME = {
@@ -37,10 +48,13 @@ export async function startServer({
   port = 4873,
   viewerDir = VIEWER_DIST,
   devViewerUrl = null, // e.g. http://127.0.0.1:5173 when running the viewer under Vite
+  autoCapture = true,
+  cacheDir = undefined,
   token = crypto.randomBytes(24).toString('base64url'),
   log = () => {},
 }) {
   const projectName = path.basename(projectDir)
+  const mode = mapFile ? 'bundle' : 'live'
   const clients = new Set()
 
   const broadcast = (msg) => {
@@ -48,15 +62,36 @@ export async function startServer({
     for (const ws of clients) if (ws.readyState === ws.OPEN) ws.send(data)
   }
 
-  const source = createMapSource({
+  // --- map sources ---------------------------------------------------------
+  let bundle = null
+  let live = null
+  if (mode === 'bundle') {
+    bundle = createBundleSource({ mapFile, log, onChange: (map) => broadcast({ type: 'map:updated', map }) })
+  } else {
+    const ws = workspaceFor(projectDir, cacheDir)
+    let graph = null
+    let parseError = null
+    try {
+      const parsed = await parseRoutes(projectDir, ws.graphFile)
+      graph = parsed.graph
+      log(parsed.summary)
+    } catch (e) {
+      parseError = `Could not read the app's routes: ${(e.stderr || e.message || String(e)).trim().split('\n').slice(-3).join(' ')}`
+    }
+    if (graph && !graph.routes?.length) parseError = 'No screens found. Is this an expo-router or react-navigation app?'
+    const capturer = graph && createCapturer({ projectDir, ws, getGraph: () => graph, emit: broadcast, log })
+    live = { ws, graph: () => graph, parseError, capturer }
+  }
+
+  const info = () => ({
     projectDir,
-    mapFile,
-    log,
-    onChange: (status) => broadcast({ type: 'map:updated', map: status }),
+    projectName,
+    mode,
+    map: bundle?.status() ?? null,
+    capture: live?.capturer?.status() ?? null,
   })
 
-  const info = () => ({ projectDir, projectName, map: source.status() })
-
+  // --- auth ----------------------------------------------------------------
   let actualPort = port
   const cookieName = () => `sn_token_${actualPort}`
   const allowedHosts = () => new Set([`127.0.0.1:${actualPort}`, `localhost:${actualPort}`])
@@ -65,7 +100,6 @@ export async function startServer({
     if (devViewerUrl) o.add(new URL(devViewerUrl).origin)
     return o
   }
-
   const hasToken = (req) => {
     const cookies = Object.fromEntries(
       (req.headers.cookie ?? '').split(';').map((c) => c.trim().split('=')).filter((kv) => kv.length === 2)
@@ -77,6 +111,7 @@ export async function startServer({
     res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', ...extra })
     res.end(body)
   }
+  const json = (res, status, data) => send(res, status, JSON.stringify(data), MIME['.json'])
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -87,7 +122,7 @@ export async function startServer({
       // it from the address bar.
       if (url.searchParams.has('token')) {
         if (!safeEqual(url.searchParams.get('token'), token)) return send(res, 403, 'Invalid token')
-        const target = `${devViewerUrl ?? ''}/?map=/api/map.scrmap`
+        const target = `${devViewerUrl ?? ''}/${mode === 'live' ? '?live=1' : '?map=/api/map.scrmap'}`
         return send(res, 302, '', undefined, {
           'Set-Cookie': `${cookieName()}=${token}; HttpOnly; SameSite=Strict; Path=/`,
           Location: target,
@@ -96,6 +131,7 @@ export async function startServer({
 
       if (url.pathname.startsWith('/api/')) {
         if (!hasToken(req)) return send(res, 401, 'Open the link printed by screens-navigator in your terminal.')
+        if (req.method !== 'GET' && req.headers['x-navigator'] !== '1') return send(res, 403, 'Missing X-Navigator header')
         return await handleApi(url, req, res)
       }
 
@@ -107,18 +143,42 @@ export async function startServer({
   })
 
   async function handleApi(url, req, res) {
-    if (req.method === 'GET' && url.pathname === '/api/info') {
-      return send(res, 200, JSON.stringify(info()), MIME['.json'])
-    }
-    if (req.method === 'GET' && url.pathname === '/api/map.scrmap') {
-      let file
-      try {
-        file = await source.bundlePath()
-      } catch (e) {
-        return send(res, e.code === 'NO_MAP' ? 404 : 500, e.message)
+    const route = `${req.method} ${url.pathname}`
+    if (route === 'GET /api/info') return json(res, 200, info())
+
+    if (mode === 'bundle') {
+      if (route === 'GET /api/map.scrmap') {
+        try {
+          return send(res, 200, fs.readFileSync(bundle.bundlePath()), MIME['.scrmap'])
+        } catch (e) {
+          return send(res, e.code === 'NO_MAP' ? 404 : 500, e.message)
+        }
       }
-      const data = fs.readFileSync(file)
-      return send(res, 200, data, MIME['.scrmap'])
+      return send(res, 404, 'Not found')
+    }
+
+    // live mode
+    if (route === 'GET /api/map') {
+      if (live.parseError) return send(res, 422, live.parseError)
+      return json(res, 200, buildMap({ graph: live.graph(), ws: live.ws, device: live.capturer.status().device }))
+    }
+    if (req.method === 'GET' && url.pathname.startsWith('/api/screens/')) {
+      const name = path.basename(decodeURIComponent(url.pathname.slice('/api/screens/'.length)))
+      const file = path.join(live.ws.screensDir, name)
+      if (!/\.png$/i.test(name) || !fs.existsSync(file)) return send(res, 404, 'Not found')
+      // URLs carry ?v=<mtime>, so a given URL never changes content
+      res.writeHead(200, { 'Content-Type': MIME['.png'], 'Cache-Control': 'private, max-age=31536000, immutable' })
+      return fs.createReadStream(file).pipe(res)
+    }
+    if (route === 'POST /api/capture') {
+      if (!live.capturer) return send(res, 422, live.parseError ?? 'Nothing to capture')
+      const body = await readBody(req)
+      const only = Array.isArray(body?.only) ? body.only.map(String) : null
+      return json(res, 202, { started: live.capturer.start({ only }) })
+    }
+    if (route === 'POST /api/capture/stop') {
+      live.capturer?.stop()
+      return json(res, 202, { stopping: true })
     }
     return send(res, 404, 'Not found')
   }
@@ -132,8 +192,8 @@ export async function startServer({
     if (file !== viewerDir && !file.startsWith(viewerDir + path.sep)) return send(res, 403, 'Forbidden')
     if (!rel || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(viewerDir, 'index.html') // SPA fallback
     const type = MIME[path.extname(file)] ?? 'application/octet-stream'
-    const cache = file.includes(`${path.sep}assets${path.sep}`) ? { 'Cache-Control': 'public, max-age=31536000, immutable' } : {}
-    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', ...cache })
+    const immutable = file.includes(`${path.sep}assets${path.sep}`)
+    res.writeHead(200, { 'Content-Type': type, 'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-store' })
     fs.createReadStream(file).pipe(res)
   }
 
@@ -157,17 +217,37 @@ export async function startServer({
   })
 
   actualPort = await listen(server, port)
+  if (autoCapture && live?.capturer) live.capturer.start()
 
   return {
     port: actualPort,
     token,
     url: `http://127.0.0.1:${actualPort}/?token=${token}`,
+    parseError: live?.parseError ?? null,
+    routeCount: live?.graph()?.routes?.length ?? null,
+    workspace: live?.ws.dir ?? null,
     async close() {
-      source.close()
+      bundle?.close()
+      await live?.capturer?.close()
       for (const ws of clients) ws.terminate()
       wss.close()
       await new Promise((r) => server.close(r))
     },
+  }
+}
+
+async function readBody(req, limit = 64 * 1024) {
+  let size = 0
+  const chunks = []
+  for await (const c of req) {
+    size += c.length
+    if (size > limit) throw new Error('body too large')
+    chunks.push(c)
+  }
+  try {
+    return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null
+  } catch {
+    return null
   }
 }
 

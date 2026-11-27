@@ -7,17 +7,18 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { parseArgs } from 'node:util'
 import { startServer } from '../src/server.mjs'
-import { parseRoutes } from '../src/map-source.mjs'
 
 const HELP = `Usage: screens-navigator [projectDir] [options]
 
-Shows every screen of the app in projectDir (default: current directory) as a
-map in your browser.
+Shows every screen of the Expo app in projectDir (default: current directory)
+as a map in your browser. Screens are captured on the iOS simulator and appear
+on the page as they land. Uses the booted simulator, the app already installed
+on it (your login is kept) and Metro if it is running.
 
 Options:
   --port <n>          Port to listen on (default 4873, next free one if taken)
-  --map <file>        Serve this .scrmap bundle instead of .screenmap/out/
-  --parse             Run screenmap's static route parse first (map without screenshots)
+  --no-capture        Only show the routes; capture later from the page
+  --map <file>        Serve an existing .scrmap bundle instead
   --no-open           Don't open the browser
   --dev-viewer <url>  Send the browser to a Vite dev server (viewer development)
   --verbose           Log server activity
@@ -31,7 +32,7 @@ try {
     options: {
       port: { type: 'string', default: '4873' },
       map: { type: 'string' },
-      parse: { type: 'boolean', default: false },
+      capture: { type: 'boolean', default: true },
       open: { type: 'boolean', default: true },
       'dev-viewer': { type: 'string' },
       verbose: { type: 'boolean', default: false },
@@ -61,24 +62,21 @@ if (!opts.map && !fs.existsSync(path.join(projectDir, 'package.json'))) {
 
 const log = opts.verbose ? (m) => console.log(`[navigator] ${m}`) : () => {}
 
-if (opts.parse) {
-  try {
-    console.log(await parseRoutes(projectDir))
-  } catch (e) {
-    console.error(`Static parse failed: ${(e.stderr || e.message).trim()}`)
-    process.exit(1)
-  }
-}
-
 const server = await startServer({
   projectDir,
   mapFile: opts.map ? path.resolve(opts.map) : null,
   port: Number(opts.port),
   devViewerUrl: opts['dev-viewer'] ?? null,
+  autoCapture: opts.capture,
   log,
 })
 
-console.log(`\n  Screens Navigator for ${path.basename(projectDir)}\n\n  ${server.url}\n\n  Ctrl+C to stop.\n`)
+const what = server.parseError
+  ? `  ! ${server.parseError}\n`
+  : server.routeCount != null
+    ? `  ${server.routeCount} screens found${opts.capture ? ', capturing on the simulator' : ''}\n`
+    : ''
+console.log(`\n  Screens Navigator for ${path.basename(projectDir)}\n${what}\n  ${server.url}\n\n  Ctrl+C to stop.\n`)
 
 if (opts.open && process.platform === 'darwin') {
   execFile('open', [server.url], () => {})
@@ -86,8 +84,19 @@ if (opts.open && process.platform === 'darwin') {
   execFile('xdg-open', [server.url], () => {})
 }
 
-const stop = async () => {
-  await server.close()
+let stopping = false
+const stop = async (signal) => {
+  if (stopping) {
+    if (signal === 'SIGINT') process.exit(130) // second Ctrl+C: don't wait
+    return
+  }
+  stopping = true
+  console.log('\n  Stopping…')
+  try {
+    await server.close()
+  } catch (e) {
+    console.error(e)
+  }
   process.exit(0)
 }
 process.on('SIGINT', stop)

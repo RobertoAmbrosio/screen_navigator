@@ -1,7 +1,7 @@
 # Screens Navigator
 
-Every screen of your Expo / React Native app as a map in the browser, and
-(coming in phase 2) a text box on each screen that sends your request to your
+Every screen of your Expo / React Native app as a map in the browser, captured
+live from the iOS simulator, and (coming in phase 2) a text box on each screen that sends your request to your
 local coding agent. Built on [screenmap](https://github.com/aleqsio/screenmap)
 (MIT), vendored unmodified in `vendor/screenmap`.
 
@@ -9,8 +9,9 @@ See [docs/PLAN.md](docs/PLAN.md) for the roadmap.
 
 ## Status
 
-Phase 1 (skeleton) is done: CLI → local server → map in the browser, with
-live reload when the map on disk changes.
+- Phase 1 done: CLI → local server → map in the browser.
+- One-command capture done: run the CLI in an Expo app repo and the screens
+  are captured on the iOS simulator and appear on the map as they land.
 
 ## Setup (this repo)
 
@@ -22,26 +23,39 @@ npm test
 
 ## Use it on an app
 
-First capture a map once with screenmap, inside the app repo, in Claude Code:
-
-```
-claude plugin marketplace add aleqsio/screenmap
-claude plugin install screenmap@screenmap
-/screenmap
-```
-
-Then, from any terminal in the app repo:
+From any terminal, in the Expo app's folder:
 
 ```bash
 node /path/to/UI_Screens_Navigator/packages/navigator/bin/screens-navigator.mjs
 ```
 
-The browser opens on the map. When `.screenmap/out/` changes (for example
-after re-running `/screenmap`), the page updates by itself.
+What happens:
 
-Options: `--port`, `--map <file.scrmap>`, `--parse` (static map without
-screenshots, no simulator needed), `--no-open`, `--verbose`. Run with `--help`
-for details.
+1. The app's routes are read from the code (expo-router / react-navigation)
+   and the browser opens on the map right away.
+2. Screens are captured on the iOS simulator, one by one, by deep link, and
+   each screenshot shows up on the map as soon as it is taken.
+
+It reuses what you already have, and changes as little as possible:
+
+- **Simulator:** a booted one that has the app; else the simulator where the
+  app was installed most recently (where you are logged in); else a new one.
+- **App:** the one installed on that simulator is used as-is, not reinstalled,
+  so your login is kept. If it isn't installed, the build in `ios/build` is
+  installed (build it once with `npx expo run:ios`).
+- **Metro:** reused if it is running on 8081; otherwise started with the
+  project's own `npm start` and stopped again when you quit.
+- **URL scheme:** read from the installed build (dev variants often register
+  their bundle id instead of app.config's `scheme`).
+- Nothing is written to the app repo. Captures live in
+  `~/Library/Caches/screens-navigator/<app>-<hash>/`.
+
+The panel at the bottom left shows progress, and has **Stop** and
+**Recapture**. Screens that need route params use values from
+`.screenmap/config.json` → `params` if present (screenmap's format), else `1`.
+
+Options: `--no-capture`, `--port`, `--map <file.scrmap>`, `--no-open`,
+`--verbose`. Run with `--help` for details.
 
 ## Security
 

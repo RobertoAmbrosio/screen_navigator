@@ -1,27 +1,67 @@
 import { useEffect, useRef, useState } from 'react'
 
-// Navigator mode: the viewer was opened by the local screens-navigator server
-// (it redirects to /?map=/api/map.scrmap). Outside that mode the viewer behaves
-// exactly like upstream screenmap: drop a bundle, nothing else.
+// Navigator mode: the viewer was opened by the local screens-navigator server.
+//   ?live=1                  live map: routes + screenshots streamed as they are captured
+//   ?map=/api/map.scrmap     a .scrmap bundle served by the server (--map)
+// Outside that mode the viewer behaves exactly like upstream screenmap.
 export const NAVIGATOR_MAP_URL = '/api/map.scrmap'
 
-export function isNavigator() {
-  return new URLSearchParams(window.location.search).get('map') === NAVIGATOR_MAP_URL
+export function navigatorMode() {
+  const params = new URLSearchParams(window.location.search)
+  if (params.get('live') === '1') return 'live'
+  if (params.get('map') === NAVIGATOR_MAP_URL) return 'bundle'
+  return null
 }
 
-// Live connection to the server. Calls onMapUpdated when the map on disk
-// changes, and after reconnecting to a server whose map moved on meanwhile.
-export function useNavigator({ onMapUpdated }) {
-  const [state, setState] = useState({ status: isNavigator() ? 'connecting' : 'off', info: null })
-  const cb = useRef(onMapUpdated)
-  cb.current = onMapUpdated
+export const isNavigator = () => navigatorMode() !== null
+
+// Live map JSON → the bundle shape the rest of the viewer reads
+// ({ manifest, map, images: Map<screenshotPath, url> }).
+export async function loadLive() {
+  const res = await fetch('/api/map')
+  if (!res.ok) throw new Error((await res.text()).slice(0, 400) || `Couldn't load the map (${res.status})`)
+  const { manifest, map } = await res.json()
+  const images = new Map()
+  for (const n of map.nodes) addImage(images, n)
+  return { manifest, map: { ...map, flows: map.flows ?? [] }, images }
+}
+
+function addImage(images, node) {
+  const shot = node.capture?.screenshot
+  if (shot) images.set(shot, `/api/${shot}?v=${node.capture.v ?? 0}`)
+}
+
+// One screen re-captured: swap its node and image URL in place.
+export function patchNode(bundle, node) {
+  if (!bundle) return bundle
+  const images = new Map(bundle.images)
+  addImage(images, node)
+  const nodes = bundle.map.nodes.map((n) => (n.id === node.id ? { ...n, ...node } : n))
+  return { ...bundle, images, map: { ...bundle.map, nodes } }
+}
+
+export async function api(path, body) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Navigator': '1' },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
+  return res.json()
+}
+
+// Live connection to the server.
+export function useNavigator({ onMapUpdated, onScreenUpdated }) {
+  const [state, setState] = useState({ status: isNavigator() ? 'connecting' : 'off', info: null, capture: null })
+  const cbs = useRef({ onMapUpdated, onScreenUpdated })
+  cbs.current = { onMapUpdated, onScreenUpdated }
 
   useEffect(() => {
     if (!isNavigator()) return
     let ws
     let timer
     let closed = false
-    let seenVersion = null
+    let connectedBefore = false
 
     const connect = () => {
       ws = new WebSocket(`${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/api/events`)
@@ -33,18 +73,29 @@ export function useNavigator({ onMapUpdated }) {
           return
         }
         if (msg.type === 'hello') {
-          setState({ status: 'connected', info: msg.info })
-          const v = msg.info?.map?.version
-          if (seenVersion != null && v !== seenVersion) cb.current?.()
-          seenVersion = v
+          setState({ status: 'connected', info: msg.info, capture: msg.info?.capture ?? null })
+          // reconnected (server restarted or we slept): resync everything
+          if (connectedBefore) cbs.current.onMapUpdated?.()
+          connectedBefore = true
         } else if (msg.type === 'map:updated') {
-          seenVersion = msg.map?.version
-          setState((s) => ({ ...s, info: s.info && { ...s.info, map: msg.map } }))
-          cb.current?.()
+          cbs.current.onMapUpdated?.()
+        } else if (msg.type === 'screen:updated') {
+          cbs.current.onScreenUpdated?.(msg.node)
+        } else if (msg.type === 'capture:status') {
+          setState((s) => ({ ...s, capture: msg.capture }))
         }
       }
-      ws.onclose = () => {
+      ws.onclose = async () => {
         if (closed) return
+        // A new server run has a new token: this tab's cookie is stale and
+        // retrying can never succeed. Say so instead of spinning.
+        try {
+          const r = await fetch('/api/info')
+          if (r.status === 401) {
+            setState((s) => ({ ...s, status: 'expired' }))
+            return
+          }
+        } catch {}
         setState((s) => ({ ...s, status: 'disconnected' }))
         timer = setTimeout(connect, 1500)
       }
