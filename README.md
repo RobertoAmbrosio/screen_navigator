@@ -39,7 +39,11 @@ conversation with your coding agent:
   edited them since, unless you confirm.
 - **Terminal icon:** copies `claude --resume <id>` / `codex resume <id>` so you
   can continue the same conversation in your IDE.
-- When a run changes files, the screen is re-captured on the simulator.
+- **The agent edits your repo, the real app.** It runs in your project folder
+  and changes its source files; the screenshots on the map are only pictures
+  of the app. Each time it saves a file (and again when it finishes, or after
+  a Revert), the navigator reloads the app on the simulator from Metro, which
+  rebuilds it from your files, and re-captures the screen.
 
 ## Setup (this repo)
 

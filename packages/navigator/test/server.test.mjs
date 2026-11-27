@@ -4,9 +4,9 @@ import fs from 'node:fs'
 import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
-import WebSocket from 'ws'
+import WebSocket, { WebSocketServer } from 'ws'
 import { startServer } from '../src/server.mjs'
-import { linkPath } from '../src/capture.mjs'
+import { linkPath, reloadApp } from '../src/capture.mjs'
 import { SCREENMAP_DIR } from '../src/paths.mjs'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sn-test-'))
@@ -128,6 +128,17 @@ test('linkPath fills route params from config', () => {
   assert.equal(linkPath({ id: 'user/[id]', urlPath: '/user/[id]', params: ['id'] }, { id: 'v60' }), 'user/v60')
   assert.equal(linkPath({ id: 'user/[id]', urlPath: '/user/[id]', params: ['id'] }, { 'user/[id].id': 'me' }), 'user/me')
   assert.equal(linkPath({ id: 'x', urlPath: null }, {}), null)
+})
+
+test('reloadApp asks Metro to reload every connected app', async () => {
+  const wss = new WebSocketServer({ port: 0, host: '127.0.0.1', path: '/message' })
+  await new Promise((r) => wss.once('listening', r))
+  const port = wss.address().port
+  const got = new Promise((r) => wss.once('connection', (s) => s.once('message', (d) => r(JSON.parse(d)))))
+  assert.equal(await reloadApp(port), true)
+  assert.deepEqual(await got, { version: 2, method: 'reload' })
+  await new Promise((r) => wss.close(r))
+  assert.equal(await reloadApp(port, 1000), false, 'no Metro: false, not a throw')
 })
 
 function openWs(url, opts) {

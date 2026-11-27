@@ -19,6 +19,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { pathToFileURL } from 'node:url'
+import WebSocket from 'ws'
 import { SCREENMAP_DIR } from './paths.mjs'
 import { readJson, writeJson } from './workspace.mjs'
 import { nodeFor } from './live-map.mjs'
@@ -36,6 +37,10 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
   // Screens to re-capture as soon as possible (an agent just edited them).
   // They jump ahead of a running full capture instead of being dropped.
   const urgent = []
+  // The repo changed: reload the app's JavaScript from Metro before the next
+  // screenshot. Hot reload alone is not reliable (it can miss an edit, or keep
+  // stale state), and a capture must show the code as it is on disk now.
+  let reloadPending = false
   let session = null // { udid, deviceName, appId, mode, port, scheme }
   let ownedMetro = null // Metro we started (stopped again on close), tracked from the moment it spawns
 
@@ -119,12 +124,12 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
     }
 
     sim.freezeStatusBar(udid)
-    session = { udid, deviceName, appId, mode, port, scheme, sim }
-
-    setState({ message: 'Loading the app (the first JavaScript bundle can take a minute)…' })
     const connectUrl = mode === 'expo-go'
       ? `exp://127.0.0.1:${port}`
       : `${devClientScheme ?? scheme}://expo-development-client/?url=${encodeURIComponent(`http://localhost:${port}`)}`
+    session = { udid, deviceName, appId, mode, port, scheme, sim, connectUrl }
+
+    setState({ message: 'Loading the app (the first JavaScript bundle can take a minute)…' })
     openUrl(udid, connectUrl)
     await settle(udid, { min: 6000, max: 90000 })
   }
@@ -186,6 +191,19 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
 
       const pending = [...routes]
       while (!stopRequested) {
+        if (reloadPending) {
+          reloadPending = false
+          setState({ message: 'Reloading the app with your latest code…' })
+          // Dev client: re-open its connect URL, a full reload from Metro.
+          // (Metro's reload message also reloads, but afterwards the dev
+          // client's launcher catches deep links instead of the app.)
+          // Expo Go: Metro's reload message.
+          const reloaded = session.mode === 'expo-go'
+            ? await reloadApp(session.port)
+            : tryOpenUrl(session.udid, session.connectUrl)
+          if (reloaded) await settle(session.udid, { min: 3000, max: 30000 })
+          setState({ message: null })
+        }
         const jump = urgent.length ? graph.routes.find((r) => r.id === urgent.shift()) : null
         const route = jump ?? pending.shift()
         if (!route) break
@@ -223,8 +241,10 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
       })
       return true
     },
-    // Re-capture these screens next: now if idle, else ahead of the running capture.
-    request(ids) {
+    // Re-capture these screens next: now if idle, else ahead of the running
+    // capture. reload: the code changed, reload the app from Metro first.
+    request(ids, { reload = false } = {}) {
+      if (reload) reloadPending = true
       for (const id of ids) if (!urgent.includes(id)) urgent.push(id)
       if (!running) this.start({ only: urgent.splice(0) })
     },
@@ -259,6 +279,22 @@ export function linkPath(route, params) {
     p = p.replace(new RegExp(`:${name}\\??`, 'g'), encodeURIComponent(String(v))).replace(new RegExp(`\\[${name}\\]`, 'g'), encodeURIComponent(String(v)))
   }
   return p.replace(/^\//, '')
+}
+
+// Same as pressing "r" in the Metro terminal: every connected app reloads its
+// JavaScript bundle, rebuilt from the files in the repo.
+export function reloadApp(port, timeout = 5000) {
+  return new Promise((resolve) => {
+    const sock = new WebSocket(`ws://127.0.0.1:${port}/message`)
+    const done = (ok) => { clearTimeout(t); try { sock.close() } catch {} resolve(ok) }
+    const t = setTimeout(() => done(false), timeout)
+    sock.on('open', () => sock.send(JSON.stringify({ version: 2, method: 'reload' }), (err) => done(!err)))
+    sock.on('error', () => done(false))
+  })
+}
+
+function tryOpenUrl(udid, url) {
+  try { openUrl(udid, url); return true } catch { return false }
 }
 
 function openUrl(udid, url) {

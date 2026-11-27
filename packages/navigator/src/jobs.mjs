@@ -50,12 +50,12 @@ export function createJobs({ projectDir, ws, getGraph, emit, onJobFinished = () 
       '',
       `Screen: ${route.urlPath ?? route.id} (expo-router route "${route.id}")`,
       route.file ? `Source file: ${route.file}` : null,
-      `Current screenshot: ${shot} (look at it to see the screen as it is now)`,
+      `Current screenshot: ${shot} (a picture of the running app, for reference only: never edit it)`,
       '',
       'Request:',
       text.trim(),
       '',
-      'Make the change in the code, keeping it focused on this request. Do not commit. When done, reply with one or two sentences saying what you changed.',
+      'Make the change in the source code of this repository (the real app, which the simulator runs), keeping it focused on this request. Do not commit. When done, reply with one or two sentences saying what you changed.',
     ]
     return { prompt: lines.filter((l) => l !== null).join('\n'), image: shot }
   }
