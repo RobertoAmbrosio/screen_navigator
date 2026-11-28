@@ -218,8 +218,7 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
           if (reloaded) await settle(session.udid, { min: 3000, max: 30000 })
           setState({ message: null })
         }
-        const jump = urgent.length ? graph.routes.find((r) => r.id === urgent.shift()) : null
-        const route = jump ?? pending.shift()
+        const { route, jump } = nextRoute(urgent, pending, graph.routes)
         if (!route) break
         setState({ current: route.id })
         const url = deepLink(route, config)
@@ -281,6 +280,16 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
       }
     },
   }
+}
+
+// Screens an agent just edited go first; then the full capture's next one.
+export function nextRoute(urgent, pending, routes) {
+  while (urgent.length) {
+    const id = urgent.shift()
+    const r = routes.find((x) => x.id === id)
+    if (r) return { route: r, jump: true }
+  }
+  return { route: pending.shift() ?? null, jump: false }
 }
 
 // root first, then shallow before deep, so the map fills in top-down

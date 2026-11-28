@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import WebSocket, { WebSocketServer } from 'ws'
 import { startServer } from '../src/server.mjs'
-import { linkPath, reloadApp } from '../src/capture.mjs'
+import { linkPath, nextRoute, reloadApp } from '../src/capture.mjs'
 import { SCREENMAP_DIR } from '../src/paths.mjs'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sn-test-'))
@@ -139,6 +139,16 @@ test('reloadApp asks Metro to reload every connected app', async () => {
   assert.deepEqual(await got, { version: 2, method: 'reload' })
   await new Promise((r) => wss.close(r))
   assert.equal(await reloadApp(port, 1000), false, 'no Metro: false, not a throw')
+})
+
+test('an edited screen jumps ahead of the running capture, wherever it is in the list', () => {
+  const routes = ['a', 'b', 'c', 'd'].map((id) => ({ id }))
+  const pending = [...routes]
+  const urgent = ['c', 'gone', 'd']
+  assert.deepEqual(nextRoute(urgent, pending, routes), { route: routes[2], jump: true })
+  assert.deepEqual(nextRoute(urgent, pending, routes), { route: routes[3], jump: true }, 'unknown ids are skipped')
+  assert.deepEqual(nextRoute(urgent, pending, routes), { route: routes[0], jump: false })
+  assert.equal(pending.length, 3)
 })
 
 function openWs(url, opts) {
