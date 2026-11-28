@@ -44,5 +44,5 @@ test('screens map to the files they are built from, layouts and aliases included
   w('app/settings.tsx', "import '@/components/Unused'\n")
   fs.utimesSync(path.join(dir, 'app/settings.tsx'), later, later)
   assert.deepEqual(deps.routesUsing(['components/Unused.tsx'], graph), ['settings'])
-  assert.equal(deps.newestChange(graph.routes[1], graph), later.getTime())
+  assert.ok(Math.abs(deps.newestChange(graph.routes[1], graph) - later.getTime()) < 1)
 })

@@ -51,21 +51,34 @@ conversation with your coding agent:
   built from (its route file, the layouts around it and everything they
   import) changed after it was captured. **Recapture all** redoes every screen.
 
-## Setup (this repo)
+## Install (once per machine)
+
+Needs Node 22+, Xcode with the iOS simulator, and Claude Code or Codex.
 
 ```bash
-npm install
-npm run build        # builds the viewer into apps/viewer/dist
-npm test
+git clone <this repo> && cd UI_Screens_Navigator
+npm run setup
 ```
+
+`npm run setup` installs the dependencies, builds the page and adds the
+`screens-navigator` command (an `npm link` to this clone). To update:
+`git pull`; the page is rebuilt on the next start. Run `npm run setup` again
+if the dependencies changed, or after switching Node version with nvm (the
+command is installed per Node version).
 
 ## Use it on an app
 
-From any terminal, in the Expo app's folder:
+In the Expo app's folder:
 
 ```bash
-node /path/to/UI_Screens_Navigator/packages/navigator/bin/screens-navigator.mjs
+screens-navigator
 ```
+
+The first run adds `"screens": "screens-navigator"` to the app's
+`package.json` scripts (or `"screens-navigator"` if `screens` is taken;
+`--no-script` to skip). After that `npm run screens` works too, and once that
+line is committed, teammates who ran the install see it in every app repo. A
+script that already runs `screens-navigator`, under any name, is used as-is.
 
 What happens:
 
@@ -85,7 +98,7 @@ It reuses what you already have, and changes as little as possible:
   project's own `npm start` and stopped again when you quit.
 - **URL scheme:** read from the installed build (dev variants often register
   their bundle id instead of app.config's `scheme`).
-- Nothing is written to the app repo. Captures live in
+- Nothing else is written to the app repo. Captures live in
   `~/Library/Caches/screens-navigator/<app>-<hash>/`.
 
 The panel at the bottom left shows progress, and has **Stop** and
@@ -93,13 +106,19 @@ The panel at the bottom left shows progress, and has **Stop** and
 `.screenmap/config.json` → `params` if present (screenmap's format), else `1`.
 
 Options: `--no-capture`, `--port`, `--map <file.scrmap>`, `--no-open`,
-`--verbose`. Run with `--help` for details.
+`--no-script`, `--verbose`. Run with `--help` for details.
 
 ## Security
 
 The server listens on `127.0.0.1` only, rejects foreign `Host` headers, and
 needs the per-run token in the link printed in the terminal (kept in an
 HttpOnly cookie afterwards). Don't share that link.
+
+## Developing
+
+```bash
+npm test
+```
 
 ## Developing the viewer
 

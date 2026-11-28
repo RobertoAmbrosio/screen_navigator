@@ -10,6 +10,7 @@
     "node": ">=22"
   },
   "scripts": {
+    "setup": "node scripts/setup.mjs",
     "build": "npm run build -w @screens-navigator/viewer",
     "dev:viewer": "npm run dev -w @screens-navigator/viewer",
     "start": "node packages/navigator/bin/screens-navigator.mjs",

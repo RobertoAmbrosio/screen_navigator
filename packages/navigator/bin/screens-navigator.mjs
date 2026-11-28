@@ -7,6 +7,8 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { parseArgs } from 'node:util'
 import { startServer } from '../src/server.mjs'
+import { ensureAppScript } from '../src/app-script.mjs'
+import { ensureViewerBuilt } from '../src/viewer-build.mjs'
 
 const HELP = `Usage: screens-navigator [projectDir] [options]
 
@@ -20,6 +22,7 @@ Options:
   --no-capture        Only show the routes; capture later from the page
   --map <file>        Serve an existing .scrmap bundle instead
   --no-open           Don't open the browser
+  --no-script         Don't add "npm run screens" to the app's package.json
   --dev-viewer <url>  Send the browser to a Vite dev server (viewer development)
   --verbose           Log server activity
   -h, --help          Show this help
@@ -34,6 +37,7 @@ try {
       map: { type: 'string' },
       capture: { type: 'boolean', default: true },
       open: { type: 'boolean', default: true },
+      script: { type: 'boolean', default: true },
       'dev-viewer': { type: 'string' },
       verbose: { type: 'boolean', default: false },
       help: { type: 'boolean', short: 'h', default: false },
@@ -60,6 +64,22 @@ if (!opts.map && !fs.existsSync(path.join(projectDir, 'package.json'))) {
   console.warn(`warning: ${projectDir} has no package.json; is this the app's root?`)
 }
 
+if (!opts['dev-viewer']) {
+  const err = ensureViewerBuilt()
+  if (err) {
+    console.error(`\n  ${err}\n`)
+    process.exit(1)
+  }
+}
+
+// First run in this app: add "npm run screens" for next time (and for the
+// rest of the team, once committed). Already there: nothing changes.
+let scriptNote = ''
+if (opts.script && !opts.map) {
+  const s = ensureAppScript(projectDir)
+  if (s.status === 'added') scriptNote = `  Added "npm run ${s.name}" to package.json: next time just run it.\n`
+}
+
 const log = opts.verbose ? (m) => console.log(`[navigator] ${m}`) : () => {}
 
 const server = await startServer({
@@ -76,7 +96,7 @@ const what = server.parseError
   : server.routeCount != null
     ? `  ${server.routeCount} screens found${opts.capture ? ', capturing on the simulator' : ''}\n`
     : ''
-console.log(`\n  Screens Navigator for ${path.basename(projectDir)}\n${what}\n  ${server.url}\n\n  Ctrl+C to stop.\n`)
+console.log(`\n  Screens Navigator for ${path.basename(projectDir)}\n${what}${scriptNote}\n  ${server.url}\n\n  Ctrl+C to stop.\n`)
 
 if (opts.open && process.platform === 'darwin') {
   execFile('open', [server.url], () => {})
