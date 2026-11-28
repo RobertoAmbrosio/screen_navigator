@@ -55,8 +55,15 @@ export default function NavigatorStatus({ status, info, capture }) {
         </p>
       )}
 
+      {info?.outdated && status === 'connected' && (
+        <p className="font-medium text-removed">
+          The navigator was updated. Restart it to use the new version: Ctrl+C in its terminal, run it again, and open the new link.
+        </p>
+      )}
+
       {live && status === 'connected' && (
         <>
+          {c.warning && <p className="text-removed">{c.warning}</p>}
           <div className="flex items-center gap-2">
             <p className={cn('max-h-32 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words', c.state === 'error' ? 'text-removed' : 'text-muted-foreground')}>
               {captureLine(c)}

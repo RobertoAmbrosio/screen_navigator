@@ -107,7 +107,28 @@ export async function startServer({
     live = { ws, graph: () => graph, parseError, capturer, jobs, agents: detectAgents() }
   }
 
+  // The navigator's own code changed on disk since this server started (it
+  // was updated): the page says to restart it.
+  const codeDir = path.dirname(new URL(import.meta.url).pathname)
+  const codeStamp = () => {
+    try {
+      return Math.max(...fs.readdirSync(codeDir).filter((f) => f.endsWith('.mjs')).map((f) => fs.statSync(path.join(codeDir, f)).mtimeMs))
+    } catch {
+      return 0
+    }
+  }
+  const startStamp = codeStamp()
+  let outdated = false
+  const outdatedTimer = setInterval(() => {
+    if (!outdated && codeStamp() > startStamp) {
+      outdated = true
+      broadcast({ type: 'server:outdated' })
+    }
+  }, 5000)
+  outdatedTimer.unref()
+
   const info = () => ({
+    outdated,
     projectDir,
     projectName,
     mode,
@@ -278,6 +299,7 @@ export async function startServer({
     routeCount: live?.graph()?.routes?.length ?? null,
     workspace: live?.ws.dir ?? null,
     async close() {
+      clearInterval(outdatedTimer)
       bundle?.close()
       await live?.jobs?.close()
       await live?.capturer?.close()

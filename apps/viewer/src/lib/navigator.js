@@ -88,6 +88,8 @@ export function useNavigator({ onMapUpdated, onScreenUpdated }) {
           cbs.current.onScreenUpdated?.(msg.node)
         } else if (msg.type === 'capture:status') {
           setState((s) => ({ ...s, capture: msg.capture }))
+        } else if (msg.type === 'server:outdated') {
+          setState((s) => ({ ...s, info: { ...s.info, outdated: true } }))
         } else if (msg.type === 'job:update') {
           setWork((w) => {
             const prev = w.jobs[msg.job.id]

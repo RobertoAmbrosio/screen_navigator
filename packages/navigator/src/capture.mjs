@@ -111,7 +111,15 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
     }
 
     const port = Number(config.metroPort ?? 8081)
-    if (!(await metroRunning(port))) {
+    const reused = await metroRunning(port)
+    // A Metro started with CI set (by hand, or by an old navigator) does not
+    // watch files: edits would never reach the app.
+    setState({
+      warning: reused && metroWatchOff(port)
+        ? `Metro on port ${port} was started with CI set, so it ignores file changes and edits won't show. Stop it and restart the navigator.`
+        : null,
+    })
+    if (!reused) {
       setState({ message: `Starting Metro on port ${port}…` })
       ownedMetro = startMetro(projectDir, pkg, port, mode, log)
       const deadline = Date.now() + 120000
@@ -183,6 +191,12 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
     stopRequested = false
     setState({ state: 'preparing', message: 'Getting ready…', done: 0, total: 0, current: null })
     try {
+      // The simulator may have been shut down since the last capture (Simulator
+      // quit, Mac asleep overnight): start over and boot it again.
+      if (session && !isBooted(session.udid)) {
+        log('simulator is no longer booted; preparing again')
+        session = null
+      }
       if (!session) await prepare(config)
       const graph = getGraph()
       let routes = [...graph.routes].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))
@@ -213,6 +227,12 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
           record(route, { status: 'missing', note: 'No deep link: only reachable by navigating inside the app.' })
         } else {
           try {
+            // shut down mid-run: boot and reconnect, then take this screen
+            if (!isBooted(session.udid)) {
+              session = null
+              await prepare(config)
+              setState({ state: 'capturing', message: null })
+            }
             openUrl(session.udid, url)
             const png = await settle(session.udid, { min: config.waits?.transition ?? 1500, max: 8000 })
             save(route, png)
@@ -385,6 +405,29 @@ function approveSchemes(udid, schemes, appId) {
   // SpringBoard caches approvals: restart it so they apply now
   try { execFileSync('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'kickstart', '-k', 'system/com.apple.SpringBoard'], { stdio: 'ignore' }) } catch {}
   execFileSync('sleep', ['3'])
+}
+
+export function isBooted(udid) {
+  try {
+    const out = execFileSync('xcrun', ['simctl', 'list', 'devices', 'booted', '-j'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15000 })
+    return Object.values(JSON.parse(out).devices).flat().some((d) => d.udid === udid)
+  } catch {
+    return true // can't tell: let the capture itself report what's wrong
+  }
+}
+
+// Is the process listening on this port running with CI set? Expo turns
+// Metro's file watching off in CI mode.
+export function metroWatchOff(port) {
+  try {
+    const pids = execFileSync('lsof', ['-nP', '-t', `-iTCP:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n')
+    return pids.filter(Boolean).some((pid) => {
+      const cmd = execFileSync('ps', ['eww', '-o', 'command=', '-p', pid], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      return /(^|\s)CI=(?!0\b|false\b)\S+/.test(cmd)
+    })
+  } catch {
+    return false
+  }
 }
 
 async function metroRunning(port) {
