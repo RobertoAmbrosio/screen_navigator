@@ -74,7 +74,7 @@ export default function NavigatorStatus({ status, info, capture }) {
               </Button>
             ) : (
               <Button size="xs" variant="outline" disabled={pending} onClick={() => call('/api/capture')}>
-                <Camera aria-hidden="true" /> {c.state === 'idle' ? 'Capture' : c.state === 'error' ? 'Retry' : 'Recapture'}
+                <Camera aria-hidden="true" /> {c.state === 'idle' ? 'Capture' : c.state === 'error' ? 'Retry' : 'Recapture all'}
               </Button>
             )}
           </div>
@@ -97,7 +97,10 @@ function captureLine(c) {
     case 'capturing':
       return `Capturing ${c.done + 1 > c.total ? c.total : c.done + 1}/${c.total}${c.current ? ` · ${c.current}` : ''}`
     case 'done':
-      return `${c.done} screens captured`
+      if (!c.upToDate) return `${c.done} screens captured`
+      return c.done
+        ? `${c.done} captured · ${c.upToDate} already up to date`
+        : `All ${c.upToDate} screens up to date`
     case 'stopped':
       return `Stopped after ${c.done}/${c.total}`
     case 'error':

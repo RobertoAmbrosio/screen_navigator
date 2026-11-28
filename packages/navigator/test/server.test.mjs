@@ -143,12 +143,13 @@ test('reloadApp asks Metro to reload every connected app', async () => {
 
 test('an edited screen jumps ahead of the running capture, wherever it is in the list', () => {
   const routes = ['a', 'b', 'c', 'd'].map((id) => ({ id }))
-  const pending = [...routes]
-  const urgent = ['c', 'gone', 'd']
-  assert.deepEqual(nextRoute(urgent, pending, routes), { route: routes[2], jump: true })
-  assert.deepEqual(nextRoute(urgent, pending, routes), { route: routes[3], jump: true }, 'unknown ids are skipped')
+  const pending = [routes[0], routes[2]] // b and d were captured already
+  const urgent = ['d', 'gone', 'c']
+  assert.deepEqual(nextRoute(urgent, pending, routes), { route: routes[3], jump: true })
+  assert.deepEqual(nextRoute(urgent, pending, routes), { route: routes[2], jump: false }, 'unknown ids skipped; a queued one is taken now, not twice')
+  assert.deepEqual(pending, [routes[0]])
   assert.deepEqual(nextRoute(urgent, pending, routes), { route: routes[0], jump: false })
-  assert.equal(pending.length, 3)
+  assert.equal(pending.length, 0)
 })
 
 function openWs(url, opts) {

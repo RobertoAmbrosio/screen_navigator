@@ -43,7 +43,13 @@ conversation with your coding agent:
   and changes its source files; the screenshots on the map are only pictures
   of the app. Each time it saves a file (and again when it finishes, or after
   a Revert), the navigator reloads the app on the simulator from Metro, which
-  rebuilds it from your files, and re-captures the screen.
+  rebuilds it from your files, and re-captures the screen, plus every other
+  screen built from a file it changed (a shared component edit shows
+  everywhere it is used).
+- **Only out-of-date screens are captured at startup:** a screen is
+  re-captured when its screenshot is missing or failed, or when a file it is
+  built from (its route file, the layouts around it and everything they
+  import) changed after it was captured. **Recapture all** redoes every screen.
 
 ## Setup (this repo)
 

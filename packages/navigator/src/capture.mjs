@@ -185,11 +185,12 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
     emit({ type: 'screen:updated', node: nodeFor(route, ws, status) })
   }
 
-  async function captureAll({ only = null } = {}) {
+  // upToDate: screens left out of `only` because their screenshot is current.
+  async function captureAll({ only = null, upToDate = 0 } = {}) {
     const ut = await lib('util.mjs')
     const config = ut.loadConfig(projectDir)
     stopRequested = false
-    setState({ state: 'preparing', message: 'Getting ready…', done: 0, total: 0, current: null })
+    setState({ state: 'preparing', message: 'Getting ready…', done: 0, total: 0, upToDate: 0, current: null })
     try {
       // The simulator may have been shut down since the last capture (Simulator
       // quit, Mac asleep overnight): start over and boot it again.
@@ -201,7 +202,7 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
       const graph = getGraph()
       let routes = [...graph.routes].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))
       if (only) routes = routes.filter((r) => only.includes(r.id))
-      setState({ state: 'capturing', total: routes.length, done: 0, message: null })
+      setState({ state: 'capturing', total: routes.length, done: 0, upToDate, message: null })
 
       const pending = [...routes]
       while (!stopRequested) {
@@ -286,6 +287,9 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
 export function nextRoute(urgent, pending, routes) {
   while (urgent.length) {
     const id = urgent.shift()
+    // still queued in this run: take it now instead of twice
+    const i = pending.findIndex((x) => x.id === id)
+    if (i >= 0) return { route: pending.splice(i, 1)[0], jump: false }
     const r = routes.find((x) => x.id === id)
     if (r) return { route: r, jump: true }
   }

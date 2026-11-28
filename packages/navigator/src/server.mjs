@@ -27,7 +27,8 @@ import { buildMap, parseRoutes } from './live-map.mjs'
 import { createCapturer } from './capture.mjs'
 import { createJobs } from './jobs.mjs'
 import { detectAgents } from './agents.mjs'
-import { workspaceFor } from './workspace.mjs'
+import { readJson, workspaceFor } from './workspace.mjs'
+import { createDeps } from './deps.mjs'
 import { VIEWER_DIST } from './paths.mjs'
 
 const MIME = {
@@ -82,29 +83,55 @@ export async function startServer({
     }
     if (graph && !graph.routes?.length) parseError = 'No screens found. Is this an expo-router or react-navigation app?'
     const capturer = graph && createCapturer({ projectDir, ws, getGraph: () => graph, emit: broadcast, log })
-    // After an agent edits (or a revert), Metro has hot-reloaded the app:
-    // re-capture the screen the prompt was about so the map shows the result.
+    const deps = createDeps(projectDir)
+    // After the agent saves a file (and when it finishes or is reverted),
+    // reload the app from Metro and re-capture the prompted screen plus every
+    // other screen built from the files it changed (a shared component edit
+    // shows everywhere it is used).
     const jobs = graph && createJobs({
       projectDir,
       ws,
       getGraph: () => graph,
       emit: broadcast,
       log,
-      // After the agent saves a file (and when it finishes or is reverted),
-      // reload the app from Metro and re-capture the screen. Debounced so a
-      // burst of edits gives one reload + capture.
-      onFileEdited: (job) => recaptureSoon(job.routeId, 2500),
-      onJobFinished: (job) => recaptureSoon(job.routeId, 2000),
+      onFileEdited: (job, file) => recaptureSoon(job.routeId, [file], 2500),
+      onJobFinished: (job) => recaptureSoon(job.routeId, (job.files ?? []).map((f) => f.path ?? f), 2000),
     })
-    const timers = new Map()
-    function recaptureSoon(routeId, ms) {
-      clearTimeout(timers.get(routeId))
-      timers.set(routeId, setTimeout(() => {
-        timers.delete(routeId)
-        capturer.request([routeId], { reload: true })
-      }, ms))
+    // Debounced so a burst of edits gives one reload + capture.
+    let soon = null
+    function recaptureSoon(routeId, files, ms) {
+      soon ??= { ids: new Set() }
+      soon.ids.add(routeId)
+      try {
+        for (const id of deps.routesUsing(files, graph)) soon.ids.add(id)
+      } catch (e) {
+        log(`could not work out the screens using ${files.join(', ')}: ${e.message}`)
+      }
+      clearTimeout(soon.timer)
+      soon.timer = setTimeout(() => {
+        const ids = [...soon.ids] // the prompted screen first
+        soon = null
+        capturer.request(ids, { reload: true })
+      }, ms)
     }
-    live = { ws, graph: () => graph, parseError, capturer, jobs, agents: detectAgents() }
+    // At startup only screens whose screenshot is missing, failed, or older
+    // than a file the screen is built from (changed while the navigator was
+    // off: an edit, a pull, a branch switch) are captured.
+    function staleRoutes() {
+      const status = readJson(ws.statusFile, {})
+      return graph.routes
+        .filter((r) => {
+          const s = status[r.id]
+          if (s?.status !== 'ok' || !s.at || !fs.existsSync(path.join(ws.screensDir, `${r.slug}.png`))) return true
+          try {
+            return deps.newestChange(r, graph) > Date.parse(s.at)
+          } catch {
+            return true
+          }
+        })
+        .map((r) => r.id)
+    }
+    live = { ws, graph: () => graph, parseError, capturer, jobs, staleRoutes, agents: detectAgents() }
   }
 
   // The navigator's own code changed on disk since this server started (it
@@ -289,7 +316,13 @@ export async function startServer({
   })
 
   actualPort = await listen(server, port)
-  if (autoCapture && live?.capturer) live.capturer.start()
+  if (autoCapture && live?.capturer) {
+    // Even with nothing to capture this gets the simulator, Metro and the
+    // app ready, so the first edit is captured quickly.
+    const stale = live.staleRoutes()
+    log(`${stale.length} of ${live.graph().routes.length} screens to capture (the rest are up to date)`)
+    live.capturer.start({ only: stale, upToDate: live.graph().routes.length - stale.length })
+  }
 
   return {
     port: actualPort,
