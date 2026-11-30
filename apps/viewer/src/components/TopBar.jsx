@@ -141,7 +141,7 @@ export default function TopBar({ manifest, mode, setMode, hasChanges, overlaid, 
             <>
               <Stat value={stats.screens} label="screens" />
               <Stat value={stats.captured} label="captured" />
-              <Stat value={stats.flows} label="flows" />
+              {stats.flows > 0 && <Stat value={stats.flows} label="flows" />}
             </>
           )}
         </div>

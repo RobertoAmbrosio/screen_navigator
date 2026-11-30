@@ -519,7 +519,9 @@ export default function Graph({ bundle, mode, setMode, hasChanges, overlaid, pla
         onCloseChanges={onCloseChanges}
       />}
 
-      {!SHOT && <SidePanel
+      {/* Recorded tap flows only exist in screenmap bundles; the live map
+          captures by deep link and has none, so an empty list is not shown. */}
+      {!SHOT && (diffMode || interactiveFlows.length > 0) && <SidePanel
         title={diffMode ? 'Changes' : 'Agent flows'}
         count={panelItems.length}
         open={panelOpen}
