@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import WebSocket, { WebSocketServer } from 'ws'
 import { startServer } from '../src/server.mjs'
-import { linkPath, nextRoute, reloadApp } from '../src/capture.mjs'
+import { linkPath, nextRoute, reloadApp, waitForScreen } from '../src/capture.mjs'
 import { SCREENMAP_DIR } from '../src/paths.mjs'
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sn-test-'))
@@ -150,6 +150,42 @@ test('an edited screen jumps ahead of the running capture, wherever it is in the
   assert.deepEqual(pending, [routes[0]])
   assert.deepEqual(nextRoute(urgent, pending, routes), { route: routes[0], jump: false })
   assert.equal(pending.length, 0)
+})
+
+describe('waitForScreen', () => {
+  // A fake simulator: frames[i] is what a screenshot shows at t = i*100 ms.
+  const run = (frames, before, opts = {}) => {
+    let t = 0
+    const shots = []
+    const shot = () => {
+      const f = frames[Math.min(Math.floor(t / 100), frames.length - 1)]
+      shots.push(t)
+      return Buffer.from(f)
+    }
+    const res = waitForScreen(shot, before && Buffer.from(before), {
+      min: 0, poll: 100, clock: () => t, wait: async (ms) => { t += ms }, ...opts,
+    })
+    return res.then((png) => ({ png: png.toString(), at: t }))
+  }
+
+  test('waits for the new screen, then for it to stop changing', async () => {
+    // old screen for 300 ms, transition 300 ms, then the new screen
+    const r = await run(['old', 'old', 'old', 'a1', 'a2', 'a3', 'new'], 'old')
+    assert.equal(r.png, 'new')
+    assert.ok(r.at >= 600 + 600 && r.at <= 1400, `done at ${r.at} ms`)
+  })
+
+  test('a screen that never changes from the previous one is taken after `same`', async () => {
+    const r = await run(['same'], 'same', { same: 1000 })
+    assert.equal(r.png, 'same')
+    assert.ok(r.at >= 1000 + 600 && r.at <= 1800, `done at ${r.at} ms`)
+  })
+
+  test('a screen that keeps animating is taken at `max`', async () => {
+    const frames = Array.from({ length: 100 }, (_, i) => `f${i}`)
+    const r = await run(frames, 'old', { max: 2000 })
+    assert.equal(r.at, 2000)
+  })
 })
 
 function openWs(url, opts) {

@@ -10,9 +10,12 @@
 //     script otherwise, and stops it again on exit).
 // Expo Go projects (no expo-dev-client) are supported through exp:// links.
 //
-// Screens are captured by deep link. A screen is "done" when two consecutive
-// screenshots are identical (the status bar is frozen so the clock does not
-// count as a change), or after a timeout for screens that keep animating.
+// Screens are captured by deep link. A screen is "done" once it differs from
+// the previous screen's picture (the new screen has appeared) and then stays
+// unchanged for a moment (transition and loading are over; the status bar is
+// frozen so the clock does not count as a change), or after a timeout for
+// screens that keep animating. No fixed wait: most screens are ready in about
+// a second.
 
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -43,6 +46,8 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
   let reloadPending = false
   let session = null // { udid, deviceName, appId, mode, port, scheme }
   let ownedMetro = null // Metro we started (stopped again on close), tracked from the moment it spawns
+  let lastFrame = null // what the simulator showed after the last capture/reload
+  let saving = Promise.resolve() // resize + write of finished screenshots, off the capture path
 
   const setState = (patch) => {
     state = { ...state, ...patch }
@@ -139,7 +144,7 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
 
     setState({ message: 'Loading the app (the first JavaScript bundle can take a minute)…' })
     openUrl(udid, connectUrl)
-    await settle(udid, { min: 6000, max: 90000 })
+    lastFrame = await settle(udid, { min: 6000, max: 90000 })
   }
 
   function deepLink(route, config) {
@@ -162,6 +167,8 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
     return prev
   }
 
+  const settleScreen = (udid, before, waits) => waitForScreen(() => shot(udid), before, { ...waits, stopped: () => stopRequested })
+
   function shot(udid) {
     fs.mkdirSync(ws.tmpDir, { recursive: true })
     const f = path.join(ws.tmpDir, 'probe.png')
@@ -169,12 +176,12 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
     return fs.readFileSync(f)
   }
 
-  function save(route, png) {
+  async function save(route, png) {
     fs.mkdirSync(ws.tmpDir, { recursive: true })
     const tmp = path.join(ws.tmpDir, `${route.slug}.png`)
     fs.writeFileSync(tmp, png)
     // 1200px tall is plenty for a map card and keeps each file ~10x smaller
-    try { execFileSync('sips', ['-Z', '1200', tmp], { stdio: 'ignore' }) } catch {}
+    try { await execFileP('sips', ['-Z', '1200', tmp]) } catch {}
     fs.renameSync(tmp, path.join(ws.screensDir, `${route.slug}.png`))
   }
 
@@ -200,6 +207,10 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
       }
       if (!session) await prepare(config)
       const graph = getGraph()
+      // Only waits the developer set themselves: screenmap's loadConfig fills
+      // in a fixed 2.5 s transition, which is what made captures slow.
+      const own = readJson(path.join(projectDir, '.screenmap', 'config.json'), {}).waits ?? {}
+      const waits = { min: own.transition ?? 250, max: own.network ?? 6000 }
       let routes = [...graph.routes].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))
       if (only) routes = routes.filter((r) => only.includes(r.id))
       setState({ state: 'capturing', total: routes.length, done: 0, upToDate, message: null })
@@ -216,7 +227,7 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
           const reloaded = session.mode === 'expo-go'
             ? await reloadApp(session.port)
             : tryOpenUrl(session.udid, session.connectUrl)
-          if (reloaded) await settle(session.udid, { min: 3000, max: 30000 })
+          if (reloaded) lastFrame = await settle(session.udid, { min: 3000, max: 30000 })
           setState({ message: null })
         }
         const { route, jump } = nextRoute(urgent, pending, graph.routes)
@@ -234,15 +245,20 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
               setState({ state: 'capturing', message: null })
             }
             openUrl(session.udid, url)
-            const png = await settle(session.udid, { min: config.waits?.transition ?? 1500, max: 8000 })
-            save(route, png)
-            record(route, { status: 'ok', note: null, url })
+            const png = await settleScreen(session.udid, lastFrame, waits)
+            lastFrame = png
+            const verdict = { status: 'ok', note: null, url }
+            saving = saving.then(() => save(route, png)).then(
+              () => record(route, verdict),
+              (e) => record(route, { status: 'error', note: `Could not save the screenshot: ${firstLine(e)}`, url }),
+            )
           } catch (e) {
             record(route, { status: 'error', note: `Capture failed: ${firstLine(e)}`, url })
           }
         }
         if (!jump) setState({ done: state.done + 1 })
       }
+      await saving
       setState({ state: stopRequested ? 'stopped' : 'done', current: null, message: null })
     } catch (e) {
       log(`capture failed: ${e.stack ?? e}`)
@@ -284,6 +300,37 @@ export function createCapturer({ projectDir, ws, getGraph, emit, log = () => {} 
 }
 
 // Screens an agent just edited go first; then the full capture's next one.
+// Wait for a deep-linked screen: first for the picture to change from the
+// previous screen's (the new one appeared), then for it to stay the same for
+// `stable` ms. If it never changes (two screens that look alike, or a link
+// that did not navigate), it is taken after `same` ms; a screen that keeps
+// animating is taken at `max`.
+export async function waitForScreen(shot, before, { min = 250, max = 6000, stable = 600, same = 2500, poll = 120, stopped = () => false, clock = Date.now, wait = sleep } = {}) {
+  const start = clock()
+  await wait(min)
+  let prev = shot()
+  let appeared = !before || !prev.equals(before)
+  let stableSince = clock()
+  while (clock() - start < max) {
+    if (stopped()) return prev
+    await wait(poll)
+    const cur = shot()
+    const now = clock()
+    if (!appeared) {
+      if (!cur.equals(before) || now - start >= same) {
+        appeared = true
+        stableSince = now
+      }
+    } else if (!cur.equals(prev)) {
+      stableSince = now
+    } else if (now - stableSince >= stable) {
+      return cur
+    }
+    prev = cur
+  }
+  return prev
+}
+
 export function nextRoute(urgent, pending, routes) {
   while (urgent.length) {
     const id = urgent.shift()
